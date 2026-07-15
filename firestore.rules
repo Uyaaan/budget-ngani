@@ -1,0 +1,16 @@
+rules_version = '2';
+
+service cloud.firestore {
+  function isOwner(userId) {
+    return request.auth != null
+      && request.auth.uid == userId
+      && request.auth.token.email_verified == true
+      && request.auth.token.email == "REPLACE_WITH_OWNER_EMAIL";
+  }
+
+  match /databases/{database}/documents {
+    match /users/{userId}/budget/{documentId} {
+      allow read, write: if isOwner(userId);
+    }
+  }
+}
