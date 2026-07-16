@@ -21,16 +21,17 @@ Without Firebase variables, the app opens in local preview mode with realistic s
 4. Add the Firebase Hosting domain to Authentication's authorized domains.
 5. Copy `.env.example` to `.env.local` and fill in the web-app configuration, owner email, and final HTTPS site URL.
 6. Replace `REPLACE_WITH_OWNER_EMAIL` in `firestore.rules` with the same lowercase email address.
-7. Deploy the rules and static site with the Firebase CLI.
+7. Sign in to Firebase once, then deploy the rules and static site.
 
 ```bash
-npm run build
-firebase login
-firebase use --add
-firebase deploy --only firestore:rules,hosting
+npx firebase login
+npm run deploy
 ```
 
-The production output is generated in `dist/client`.
+The deployment command builds the production output in `dist/client`, publishes
+the Firestore rules, and deploys Firebase Hosting to the project selected in
+`.firebaserc`. To deploy only one part later, use `npm run deploy:hosting` or
+`npm run deploy:rules`.
 
 ## Checks
 

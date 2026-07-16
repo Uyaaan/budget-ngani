@@ -31,7 +31,8 @@ const config = {
 };
 
 export const ownerEmail = process.env.NEXT_PUBLIC_OWNER_EMAIL?.trim().toLowerCase() ?? "";
-export const firebaseConfigured = Boolean(config.apiKey && config.authDomain && config.projectId && config.appId);
+const firebaseEnabled = process.env.NEXT_PUBLIC_FIREBASE_ENABLED !== "false";
+export const firebaseConfigured = firebaseEnabled && Boolean(config.apiKey && config.authDomain && config.projectId && config.appId);
 
 let services: { app: FirebaseApp; auth: Auth; db: Firestore } | null = null;
 
