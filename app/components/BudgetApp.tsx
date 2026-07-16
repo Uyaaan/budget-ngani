@@ -13,9 +13,10 @@ import {
   startNewCycle,
   toggleReview,
   transferFunds,
+  updateActiveCycleBudget,
 } from "../lib/budget-domain";
 import { createEmptyState } from "../lib/demo-data";
-import { hasEmailLink, logOut } from "../lib/firebase-client";
+import { hasEmailLink, logOut, saveBackupPin } from "../lib/firebase-client";
 import type {
   Account,
   BudgetState,
@@ -88,48 +89,125 @@ function LoginScreen({
   sentTo,
   requestLink,
   finishLink,
+  pinLogin,
 }: {
   error: string;
   sentTo: string;
   requestLink: (email: string) => Promise<void>;
   finishLink: (email: string) => Promise<void>;
+  pinLogin: (pin: string) => Promise<void>;
 }) {
   const [email, setEmail] = useState("");
+  const [pin, setPin] = useState("");
   const completing = typeof window !== "undefined" && hasEmailLink();
+  const [method, setMethod] = useState<"pin" | "email">(completing ? "email" : "pin");
+  const usingPin = method === "pin" && !completing;
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    void (completing ? finishLink(email) : requestLink(email));
+    if (usingPin) void pinLogin(pin);
+    else void (completing ? finishLink(email) : requestLink(email));
   };
   return (
     <main className="auth-shell">
       <section className="auth-panel">
         <div className="brand-mark" aria-hidden="true"><span /><span /></div>
         <p className="eyebrow">Budget Ngani</p>
-        <h1>{completing ? "Finish signing in" : "Your household budget, within reach."}</h1>
+        <h1>{completing ? "Finish signing in" : usingPin ? "Welcome back." : "Your household budget, within reach."}</h1>
         <p className="auth-copy">
           {completing
             ? "Confirm the email address that received this link."
-            : "Enter your email and we’ll send a secure sign-in link. No password needed."}
+            : usingPin
+              ? "Enter your six-digit owner PIN."
+              : "Enter your email and we’ll send a secure sign-in link."}
         </p>
         <form onSubmit={submit} className="auth-form">
-          <label htmlFor="auth-email">Email address</label>
-          <input
-            id="auth-email"
-            type="email"
-            autoComplete="email"
-            value={email}
-            onChange={(event) => setEmail(event.target.value)}
-            placeholder="you@example.com"
-            required
-          />
+          {usingPin ? (
+            <>
+              <label htmlFor="auth-pin">Owner PIN</label>
+              <input
+                id="auth-pin"
+                className="pin-input"
+                type="password"
+                inputMode="numeric"
+                autoComplete="current-password"
+                pattern="[0-9]{6}"
+                maxLength={6}
+                value={pin}
+                onChange={(event) => setPin(event.target.value.replace(/\D/g, "").slice(0, 6))}
+                placeholder="••••••"
+                required
+              />
+            </>
+          ) : (
+            <>
+              <label htmlFor="auth-email">Email address</label>
+              <input
+                id="auth-email"
+                type="email"
+                autoComplete="email"
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+                placeholder="you@example.com"
+                required
+              />
+            </>
+          )}
           <button className="primary-button" type="submit">
-            {completing ? "Complete sign-in" : "Email me a sign-in link"}
+            {completing ? "Complete sign-in" : usingPin ? "Unlock Budget Ngani" : "Email me a sign-in link"}
           </button>
+          {!completing && (
+            <button className="auth-method-button" type="button" onClick={() => setMethod(usingPin ? "email" : "pin")}>
+              {usingPin ? "Use an email link instead" : "Use my owner PIN"}
+            </button>
+          )}
         </form>
         {sentTo && <p className="success-message">Check {sentTo}. You can close this page after opening the link.</p>}
         {error && <p className="error-message" role="alert">{error}</p>}
       </section>
     </main>
+  );
+}
+
+function BackupPinForm() {
+  const [pin, setPin] = useState("");
+  const [confirmation, setConfirmation] = useState("");
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    setMessage("");
+    setError("");
+    if (!/^\d{6}$/.test(pin)) {
+      setError("Enter a 6-digit PIN.");
+      return;
+    }
+    if (pin !== confirmation) {
+      setError("The PINs do not match.");
+      return;
+    }
+    try {
+      await saveBackupPin(pin);
+      setPin("");
+      setConfirmation("");
+      setMessage("Your owner PIN is ready for Home Screen sign-in.");
+    } catch (caught) {
+      const code = typeof caught === "object" && caught && "code" in caught ? String(caught.code) : "";
+      setError(code === "auth/requires-recent-login"
+        ? "Sign out, use a fresh email link, then return here to set the PIN."
+        : caught instanceof Error ? caught.message : "Could not save the PIN.");
+    }
+  };
+  return (
+    <form className="pin-settings-form" onSubmit={(event) => void submit(event)}>
+      <p className="section-copy">Set or change the six-digit PIN used by the installed Home Screen app. The PIN is stored by Firebase, never in this app’s code.</p>
+      <div className="form-grid two-column">
+        <label>New PIN<input type="password" inputMode="numeric" autoComplete="new-password" pattern="[0-9]{6}" maxLength={6} value={pin} onChange={(event) => setPin(event.target.value.replace(/\D/g, "").slice(0, 6))} /></label>
+        <label>Confirm PIN<input type="password" inputMode="numeric" autoComplete="new-password" pattern="[0-9]{6}" maxLength={6} value={confirmation} onChange={(event) => setConfirmation(event.target.value.replace(/\D/g, "").slice(0, 6))} /></label>
+      </div>
+      {message && <p className="success-message" role="status">{message}</p>}
+      {error && <p className="error-message" role="alert">{error}</p>}
+      <button className="secondary-button" type="submit">Save owner PIN</button>
+    </form>
   );
 }
 
@@ -223,7 +301,18 @@ function TransactionRow({ state, transaction, onOpen }: { state: BudgetState; tr
   );
 }
 
-function HomeView({ state, goActivity }: { state: BudgetState; goActivity: () => void }) {
+function HomeView({
+  state,
+  goActivity,
+  commit,
+}: {
+  state: BudgetState;
+  goActivity: () => void;
+  commit: (updater: (state: BudgetState) => BudgetState) => void;
+}) {
+  const [editingBudget, setEditingBudget] = useState(false);
+  const [budgetDraft, setBudgetDraft] = useState<Record<string, { name: string; amount: string }>>({});
+  const [budgetError, setBudgetError] = useState("");
   const cycle = activeCycle(state);
   if (!cycle) return <EmptyCycle />;
   const totals = cycleTotals(state, cycle.id);
@@ -233,49 +322,117 @@ function HomeView({ state, goActivity }: { state: BudgetState; goActivity: () =>
       const first = state.categories.find((category) => category.id === a.categoryId)?.displayOrder ?? 0;
       const second = state.categories.find((category) => category.id === b.categoryId)?.displayOrder ?? 0;
       return first - second;
-    });
+  });
   const recent = state.transactions.filter((item) => item.type === "expense").slice(0, 3);
   const reviewCount = state.transactions.filter((item) => item.needsReview).length;
+  const availableCents = cycle.receivedAmountCents + cycle.allocatedLeftoverCents;
+  const draftTotal = Object.values(budgetDraft).reduce((sum, item) => sum + pesosToCents(item.amount), 0);
+
+  const beginBudgetEdit = () => {
+    setBudgetDraft(Object.fromEntries(allocations.map((allocation) => {
+      const category = state.categories.find((item) => item.id === allocation.categoryId);
+      return [allocation.categoryId, {
+        name: category?.name ?? "",
+        amount: String(allocation.plannedCents / 100),
+      }];
+    })));
+    setBudgetError("");
+    setEditingBudget(true);
+  };
+  const cancelBudgetEdit = () => {
+    setEditingBudget(false);
+    setBudgetError("");
+  };
+  const saveBudgetEdit = () => {
+    setBudgetError("");
+    try {
+      commit((current) => updateActiveCycleBudget(current, allocations.map((allocation) => ({
+        categoryId: allocation.categoryId,
+        name: budgetDraft[allocation.categoryId]?.name ?? "",
+        plannedCents: pesosToCents(budgetDraft[allocation.categoryId]?.amount ?? "0"),
+      }))));
+      setEditingBudget(false);
+    } catch (caught) {
+      setBudgetError(caught instanceof Error ? caught.message : "Could not update this budget.");
+    }
+  };
   return (
     <>
       <header className="topbar">
         <div><p className="wordmark">Budget Ngani</p><p className="cycle-label">{cycleLabel(cycle)}</p></div>
         <div className="brand-mark tiny" aria-hidden="true"><span /><span /></div>
       </header>
-      <section className="balance-hero" aria-labelledby="available-label">
-        <p id="available-label">Available this cycle</p>
-        <h1>{formatPeso(totals.remainingCents)}</h1>
-        <p>{formatPeso(totals.spentCents)} spent of {formatPeso(totals.plannedCents)}</p>
-      </section>
-      <section className="content-section">
-        <SectionHeader title="Categories" />
-        <div className="category-list">
-          {allocations.map((allocation) => {
-            const category = state.categories.find((item) => item.id === allocation.categoryId);
-            const progress = allocation.plannedCents ? allocation.spentCents / allocation.plannedCents : 0;
-            const remaining = allocation.plannedCents - allocation.spentCents;
-            const status = progress > 1 ? "over" : progress >= 0.8 ? "near" : "normal";
-            return (
-              <div className="category-row" key={allocation.id}>
-                <div><strong>{category?.name}</strong><span className={status}>{remaining < 0 ? `${formatPeso(Math.abs(remaining))} over` : `${formatPeso(remaining)} left`}</span></div>
-                <div className="progress-track" aria-label={`${Math.round(progress * 100)} percent used`}><span className={status} style={{ width: `${Math.min(100, progress * 100)}%` }} /></div>
+      <div className="home-layout">
+        <div className="home-primary">
+          <section className="balance-hero" aria-labelledby="available-label">
+            <p id="available-label">Available this cycle</p>
+            <h1>{formatPeso(totals.remainingCents)}</h1>
+            <p>{formatPeso(totals.spentCents)} spent of {formatPeso(totals.plannedCents)}</p>
+          </section>
+          <section className="content-section category-section">
+            <div className="section-header">
+              <h2>Categories</h2>
+              {editingBudget ? (
+                <div className="budget-edit-actions">
+                  <button className="text-button quiet" type="button" onClick={cancelBudgetEdit}>Cancel</button>
+                  <button className="text-button" type="button" onClick={saveBudgetEdit}>Save</button>
+                </div>
+              ) : <button className="text-button" type="button" onClick={beginBudgetEdit}>Edit budget</button>}
+            </div>
+            {editingBudget && (
+              <div className="budget-edit-summary" aria-live="polite">
+                <span><small>Budgeted</small><strong>{formatPeso(draftTotal)}</strong></span>
+                <span className={draftTotal > availableCents ? "over" : ""}><small>Unallocated</small><strong>{formatPeso(availableCents - draftTotal)}</strong></span>
               </div>
-            );
-          })}
+            )}
+            <div className={`category-list ${editingBudget ? "editing" : ""}`}>
+              {allocations.map((allocation) => {
+                const category = state.categories.find((item) => item.id === allocation.categoryId);
+                const plannedCents = editingBudget ? pesosToCents(budgetDraft[allocation.categoryId]?.amount ?? "0") : allocation.plannedCents;
+                const progress = plannedCents ? allocation.spentCents / plannedCents : allocation.spentCents > 0 ? 2 : 0;
+                const remaining = plannedCents - allocation.spentCents;
+                const status = progress > 1 ? "over" : progress >= 0.8 ? "near" : "normal";
+                return editingBudget ? (
+                  <div className="category-row category-edit-row" key={allocation.id}>
+                    <div className="category-edit-fields">
+                      <label>
+                        <span className="sr-only">Category name</span>
+                        <input value={budgetDraft[allocation.categoryId]?.name ?? ""} onChange={(event) => setBudgetDraft((current) => ({ ...current, [allocation.categoryId]: { ...current[allocation.categoryId], name: event.target.value } }))} />
+                      </label>
+                      <label className="category-budget-input">
+                        <span>₱</span>
+                        <input aria-label={`${category?.name ?? "Category"} budget`} inputMode="decimal" value={budgetDraft[allocation.categoryId]?.amount ?? ""} onChange={(event) => setBudgetDraft((current) => ({ ...current, [allocation.categoryId]: { ...current[allocation.categoryId], amount: event.target.value } }))} />
+                      </label>
+                    </div>
+                    <p className={status}>Spent {formatPeso(allocation.spentCents)} · {remaining < 0 ? `${formatPeso(Math.abs(remaining))} over` : `${formatPeso(remaining)} left`}</p>
+                    <div className="progress-track" aria-label={`${Math.round(progress * 100)} percent used`}><span className={status} style={{ width: `${Math.min(100, progress * 100)}%` }} /></div>
+                  </div>
+                ) : (
+                  <div className="category-row" key={allocation.id}>
+                    <div><strong>{category?.name}</strong><span className={status}>{remaining < 0 ? `${formatPeso(Math.abs(remaining))} over` : `${formatPeso(remaining)} left`}</span></div>
+                    <div className="progress-track" aria-label={`${Math.round(progress * 100)} percent used`}><span className={status} style={{ width: `${Math.min(100, progress * 100)}%` }} /></div>
+                  </div>
+                );
+              })}
+            </div>
+            {budgetError && <p className="error-message" role="alert">{budgetError}</p>}
+          </section>
         </div>
-      </section>
-      {reviewCount > 0 && (
-        <button className="review-callout" type="button" onClick={goActivity}>
-          <span><strong>{reviewCount} {reviewCount === 1 ? "item" : "items"} need review</strong><small>Check details while they’re still fresh.</small></span>
-          <span aria-hidden="true">→</span>
-        </button>
-      )}
-      <section className="content-section recent-section">
-        <SectionHeader title="Recent activity" action="View all" onAction={goActivity} />
-        <div className="transaction-list">
-          {recent.map((transaction) => <TransactionRow key={transaction.id} state={state} transaction={transaction} />)}
-        </div>
-      </section>
+        <aside className="home-secondary">
+          {reviewCount > 0 && (
+            <button className="review-callout" type="button" onClick={goActivity}>
+              <span><strong>{reviewCount} {reviewCount === 1 ? "item" : "items"} need review</strong><small>Check details while they’re still fresh.</small></span>
+              <span aria-hidden="true">→</span>
+            </button>
+          )}
+          <section className="content-section recent-section">
+            <SectionHeader title="Recent activity" action="View all" onAction={goActivity} />
+            <div className="transaction-list">
+              {recent.map((transaction) => <TransactionRow key={transaction.id} state={state} transaction={transaction} />)}
+            </div>
+          </section>
+        </aside>
+      </div>
     </>
   );
 }
@@ -416,6 +573,12 @@ function SettingsView({
           <button type="submit">Add</button>
         </form>
       </section>
+      {isCloud && (
+        <section className="settings-section">
+          <SectionHeader title="Owner PIN" />
+          <BackupPinForm />
+        </section>
+      )}
       <section className="settings-section data-section">
         <SectionHeader title="Data and access" />
         <div className="data-status"><span className={`status-dot ${isCloud ? "cloud" : "preview"}`} /><span><strong>{isCloud ? "Firebase connected" : "Local preview mode"}</strong><small>{isCloud ? userEmail : "Changes are saved only in this browser until Firebase is configured."}</small></span></div>
@@ -435,7 +598,35 @@ function NavDock({ active, onTab, onAdd }: { active: Tab; onTab: (tab: Tab) => v
   );
 }
 
+function DesktopSidebar({ active, onTab, onAdd }: { active: Tab; onTab: (tab: Tab) => void; onAdd: () => void }) {
+  return (
+    <aside className="desktop-sidebar">
+      <div className="sidebar-brand">
+        <div className="brand-mark tiny" aria-hidden="true"><span /><span /></div>
+        <strong>Budget Ngani</strong>
+      </div>
+      <button className="sidebar-add" type="button" onClick={onAdd}><Glyph name="add" /><span>Add expense</span></button>
+      <nav aria-label="Primary navigation">
+        {(["home", "activity", "accounts", "settings"] as Tab[]).map((item) => (
+          <button key={item} type="button" className={active === item ? "active" : ""} onClick={() => onTab(item)}>
+            <Glyph name={item} />
+            <span>{item[0].toUpperCase() + item.slice(1)}</span>
+          </button>
+        ))}
+      </nav>
+      <p>Private household budget</p>
+    </aside>
+  );
+}
+
 function SheetShell({ title, close, children, wide = false }: { title: string; close: () => void; children: React.ReactNode; wide?: boolean }) {
+  useEffect(() => {
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") close();
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [close]);
   return (
     <div className="sheet-layer" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) close(); }}>
       <section className={`bottom-sheet ${wide ? "wide" : ""}`} role="dialog" aria-modal="true" aria-label={title}>
@@ -556,22 +747,73 @@ function AddAccountSheet({ close, commit }: { close: () => void; commit: (update
 }
 
 function CycleSheet({ state, close, commit }: { state: BudgetState; close: () => void; commit: (updater: (state: BudgetState) => BudgetState) => void }) {
+  const [step, setStep] = useState<1 | 2>(1);
   const [received, setReceived] = useState("");
   const [leftover, setLeftover] = useState("0");
-  const [accountId, setAccountId] = useState(state.accounts[0]?.id ?? "");
+  const activeAccounts = state.accounts.filter((account) => account.active);
+  const [accountId, setAccountId] = useState(activeAccounts[0]?.id ?? "");
   const [date, setDate] = useState(manilaToday());
-  const [amounts, setAmounts] = useState<Record<string, string>>(() => Object.fromEntries(state.categories.filter((category) => category.active).map((category) => [category.id, String(category.defaultAllocationCents / 100)])));
+  const categories = state.categories.filter((category) => category.active).sort((a, b) => a.displayOrder - b.displayOrder);
+  const [amounts, setAmounts] = useState<Record<string, string>>(() => Object.fromEntries(categories.map((category) => [category.id, String(category.defaultAllocationCents / 100)])));
   const [error, setError] = useState("");
   const total = Object.values(amounts).reduce((sum, value) => sum + pesosToCents(value), 0);
   const available = pesosToCents(received) + pesosToCents(leftover);
+  const remaining = available - total;
+  const continueToAllocations = (event: FormEvent) => {
+    event.preventDefault();
+    setError("");
+    const current = activeCycle(state);
+    if (pesosToCents(received) <= 0) setError("Enter the money received for this cycle.");
+    else if (pesosToCents(leftover) < 0) setError("Carry-over money cannot be negative.");
+    else if (!activeAccounts.some((account) => account.id === accountId)) setError("Choose an active receiving account.");
+    else if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) setError("Enter a valid start date.");
+    else if (current && date <= current.startDate) setError("The new cycle must start after the current cycle.");
+    else setStep(2);
+  };
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    setError("");
     try {
       commit((current) => startNewCycle(current, { startDate: date, receivedAmountCents: pesosToCents(received), receivingAccountId: accountId, allocatedLeftoverCents: pesosToCents(leftover) }, Object.fromEntries(Object.entries(amounts).map(([id, value]) => [id, pesosToCents(value)]))));
       close();
     } catch (caught) { setError(caught instanceof Error ? caught.message : "Could not start the cycle."); }
   };
-  return <SheetShell title="Start a new cycle" close={close} wide><form className="standard-form cycle-form" onSubmit={submit}><div className="form-grid two-column"><label>Money received<input autoFocus inputMode="decimal" value={received} onChange={(e) => setReceived(e.target.value)} placeholder="₱0" /></label><label>Receiving account<select value={accountId} onChange={(e) => setAccountId(e.target.value)}>{state.accounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select></label><label>Start date<input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></label><label>Use old unallocated money<input inputMode="decimal" value={leftover} onChange={(e) => setLeftover(e.target.value)} /></label></div><div className="setup-heading"><h3>Category allocations</h3><span className={total > available ? "over" : ""}>{formatPeso(total)} of {formatPeso(available)}</span></div><div className="template-list compact-scroll">{state.categories.filter((category) => category.active).map((category) => <label className="template-row" key={category.id}><span>{category.name}</span><span className="money-input"><span>₱</span><input inputMode="decimal" value={amounts[category.id] ?? ""} onChange={(e) => setAmounts((current) => ({ ...current, [category.id]: e.target.value }))} /></span></label>)}</div>{error && <p className="error-message">{error}</p>}<button className="primary-button" type="submit">Start cycle</button></form></SheetShell>;
+  return (
+    <SheetShell title="Start a new cycle" close={close} wide>
+      <div className="cycle-progress" aria-label={`Step ${step} of 2`}>
+        <span className={step === 1 ? "active" : "complete"}>1 <small>Funding</small></span>
+        <i />
+        <span className={step === 2 ? "active" : ""}>2 <small>Allocate</small></span>
+      </div>
+      {step === 1 ? (
+        <form className="standard-form cycle-form" onSubmit={continueToAllocations}>
+          <p className="form-help">Start with the money that arrived. You’ll divide it between categories next.</p>
+          <div className="form-grid two-column">
+            <label>Money received<input autoFocus inputMode="decimal" value={received} onChange={(event) => setReceived(event.target.value)} placeholder="₱0" /></label>
+            <label>Receiving account<select value={accountId} onChange={(event) => setAccountId(event.target.value)}>{activeAccounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select></label>
+            <label>Start date<input type="date" value={date} onChange={(event) => setDate(event.target.value)} /></label>
+            <label>Carry over unallocated money<input inputMode="decimal" value={leftover} onChange={(event) => setLeftover(event.target.value)} /></label>
+          </div>
+          {error && <p className="error-message" role="alert">{error}</p>}
+          <button className="primary-button" type="submit">Continue to categories</button>
+        </form>
+      ) : (
+        <form className="standard-form cycle-form" onSubmit={submit}>
+          <div className="cycle-totals" aria-live="polite">
+            <span><small>Available</small><strong>{formatPeso(available)}</strong></span>
+            <span><small>Allocated</small><strong>{formatPeso(total)}</strong></span>
+            <span className={remaining < 0 ? "over" : ""}><small>Left</small><strong>{formatPeso(remaining)}</strong></span>
+          </div>
+          <div className="template-list compact-scroll">{categories.map((category) => <label className="template-row" key={category.id}><span>{category.name}</span><span className="money-input"><span>₱</span><input inputMode="decimal" value={amounts[category.id] ?? ""} onChange={(event) => setAmounts((current) => ({ ...current, [category.id]: event.target.value }))} /></span></label>)}</div>
+          {error && <p className="error-message" role="alert">{error}</p>}
+          <div className="wizard-actions">
+            <button className="secondary-button" type="button" onClick={() => { setError(""); setStep(1); }}>Back</button>
+            <button className="primary-button" type="submit">Start cycle</button>
+          </div>
+        </form>
+      )}
+    </SheetShell>
+  );
 }
 
 export function BudgetApp() {
@@ -587,7 +829,7 @@ export function BudgetApp() {
   }, [store.state.theme]);
 
   if (store.loading) return <LoadingScreen />;
-  if (store.isCloud && !store.user) return <LoginScreen error={store.authError} sentTo={store.linkSentTo} requestLink={store.requestLink} finishLink={store.finishLink} />;
+  if (store.isCloud && !store.user) return <LoginScreen error={store.authError} sentTo={store.linkSentTo} requestLink={store.requestLink} finishLink={store.finishLink} pinLogin={store.pinLogin} />;
   if (!store.state.onboardingComplete) return <Onboarding state={store.state} commit={store.commit} />;
 
   const openExpense = (id?: string) => { setEditingId(id ?? null); setSheet("expense"); };
@@ -595,8 +837,9 @@ export function BudgetApp() {
   return (
     <div className="app-shell">
       {!store.isCloud && <div className="preview-ribbon">Local preview</div>}
+      <DesktopSidebar active={tab} onTab={setTab} onAdd={() => openExpense()} />
       <main className="app-main">
-        {tab === "home" && <HomeView state={store.state} goActivity={() => setTab("activity")} />}
+        {tab === "home" && <HomeView state={store.state} goActivity={() => setTab("activity")} commit={store.commit} />}
         {tab === "activity" && <ActivityView state={store.state} editExpense={(id) => openExpense(id)} commit={store.commit} />}
         {tab === "accounts" && <AccountsView state={store.state} openTransfer={() => setSheet("transfer")} openReconcile={() => setSheet("reconcile")} openAccount={() => setSheet("account")} />}
         {tab === "settings" && <SettingsView state={store.state} commit={store.commit} openCycle={() => setSheet("cycle")} resetPreview={store.resetPreview} isCloud={store.isCloud} userEmail={store.user?.email} />}

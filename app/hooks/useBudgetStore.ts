@@ -12,6 +12,7 @@ import {
   ownerEmail,
   saveCloudBudget,
   sendMagicLink,
+  signInWithPin,
 } from "../lib/firebase-client";
 import type { BudgetState } from "../lib/types";
 
@@ -98,6 +99,22 @@ export function useBudgetStore() {
     }
   }, []);
 
+  const pinLogin = useCallback(async (pin: string) => {
+    setAuthError("");
+    setLoading(true);
+    try {
+      await signInWithPin(pin);
+    } catch (error) {
+      const code = typeof error === "object" && error && "code" in error ? String(error.code) : "";
+      setAuthError(code === "auth/invalid-credential"
+        ? "That PIN is not correct. Try again or use an email link."
+        : code === "auth/too-many-requests"
+          ? "Too many attempts. Wait a moment or use an email link."
+          : error instanceof Error ? error.message : "Could not sign in with that PIN.");
+      setLoading(false);
+    }
+  }, []);
+
   const resetPreview = useCallback(() => {
     const next = createDemoState();
     window.localStorage.setItem(LOCAL_KEY, JSON.stringify(next));
@@ -113,7 +130,8 @@ export function useBudgetStore() {
     linkSentTo,
     requestLink,
     finishLink,
+    pinLogin,
     resetPreview,
     isCloud: firebaseConfigured,
-  }), [state, commit, user, loading, authError, linkSentTo, requestLink, finishLink, resetPreview]);
+  }), [state, commit, user, loading, authError, linkSentTo, requestLink, finishLink, pinLogin, resetPreview]);
 }

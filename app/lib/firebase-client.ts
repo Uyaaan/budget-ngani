@@ -1,13 +1,17 @@
 import { getApp, getApps, initializeApp, type FirebaseApp } from "firebase/app";
 import {
   browserLocalPersistence,
+  EmailAuthProvider,
   getAuth,
   isSignInWithEmailLink,
+  linkWithCredential,
   onAuthStateChanged,
   sendSignInLinkToEmail,
   setPersistence,
+  signInWithEmailAndPassword,
   signInWithEmailLink,
   signOut,
+  updatePassword,
   type Auth,
   type User,
 } from "firebase/auth";
@@ -35,13 +39,14 @@ const firebaseEnabled = process.env.NEXT_PUBLIC_FIREBASE_ENABLED !== "false";
 export const firebaseConfigured = firebaseEnabled && Boolean(config.apiKey && config.authDomain && config.projectId && config.appId);
 
 let services: { app: FirebaseApp; auth: Auth; db: Firestore } | null = null;
+let persistenceReady: Promise<void> = Promise.resolve();
 
 export function getFirebaseServices() {
   if (!firebaseConfigured || typeof window === "undefined") return null;
   if (services) return services;
   const app = getApps().length ? getApp() : initializeApp(config);
   services = { app, auth: getAuth(app), db: getFirestore(app) };
-  void setPersistence(services.auth, browserLocalPersistence);
+  persistenceReady = setPersistence(services.auth, browserLocalPersistence);
   return services;
 }
 
@@ -71,12 +76,46 @@ export function hasEmailLink() {
 export async function completeMagicLink(email?: string) {
   const current = getFirebaseServices();
   if (!current) throw new Error("Firebase is not configured.");
+  await persistenceReady;
   const normalized = (email || window.localStorage.getItem("budget-ngani-email") || "").trim().toLowerCase();
   if (!normalized) throw new Error("Enter the email address that received the sign-in link.");
   if (ownerEmail && normalized !== ownerEmail) throw new Error("This app is restricted to its owner.");
   await signInWithEmailLink(current.auth, normalized, window.location.href);
   window.localStorage.removeItem("budget-ngani-email");
   window.history.replaceState({}, "", window.location.pathname);
+}
+
+function validatePin(pin: string) {
+  if (!/^\d{6}$/.test(pin)) throw new Error("Enter your 6-digit PIN.");
+}
+
+export async function signInWithPin(pin: string) {
+  const current = getFirebaseServices();
+  if (!current) throw new Error("Firebase is not configured.");
+  await persistenceReady;
+  if (!ownerEmail) throw new Error("The owner email is not configured.");
+  validatePin(pin);
+  const credential = await signInWithEmailAndPassword(current.auth, ownerEmail, pin);
+  if (credential.user.email?.trim().toLowerCase() !== ownerEmail || !credential.user.emailVerified) {
+    await signOut(current.auth);
+    throw new Error("This PIN is not linked to the verified owner account.");
+  }
+}
+
+export async function saveBackupPin(pin: string) {
+  const current = getFirebaseServices();
+  if (!current) throw new Error("Firebase is not configured.");
+  const user = current.auth.currentUser;
+  if (!user || user.email?.trim().toLowerCase() !== ownerEmail || !user.emailVerified) {
+    throw new Error("Sign in with the verified owner email before setting a PIN.");
+  }
+  validatePin(pin);
+  const credential = EmailAuthProvider.credential(ownerEmail, pin);
+  if (user.providerData.some((provider) => provider.providerId === EmailAuthProvider.PROVIDER_ID)) {
+    await updatePassword(user, pin);
+  } else {
+    await linkWithCredential(user, credential);
+  }
 }
 
 export async function logOut() {

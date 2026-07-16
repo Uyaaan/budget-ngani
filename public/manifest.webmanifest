@@ -2,8 +2,10 @@
   "name": "Budget Ngani",
   "short_name": "Budget Ngani",
   "description": "A calm household budget tracker.",
+  "id": "/",
   "start_url": "/",
-  "display": "browser",
+  "scope": "/",
+  "display": "standalone",
   "background_color": "#F7F7F8",
   "theme_color": "#F7F7F8",
   "icons": [

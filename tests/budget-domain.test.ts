@@ -7,6 +7,7 @@ import {
   saveExpense,
   startNewCycle,
   transferFunds,
+  updateActiveCycleBudget,
 } from "../app/lib/budget-domain.ts";
 import { createDemoState, createEmptyState } from "../app/lib/demo-data.ts";
 
@@ -68,4 +69,48 @@ test("a cycle cannot start with more allocated than available", () => {
     receivingAccountId: "cash",
     allocatedLeftoverCents: 0,
   }, { groceries: 100001 }), /exceed available funds/);
+});
+
+test("editing the active budget updates names and plans without rewriting history", () => {
+  const initial = createDemoState();
+  const accountBalances = initial.accounts.map((account) => account.balanceCents);
+  const transactions = structuredClone(initial.transactions);
+  const groceries = initial.allocations.find((item) => item.categoryId === "groceries")!;
+  const updated = updateActiveCycleBudget(initial, [{
+    categoryId: "groceries",
+    name: "Food and groceries",
+    plannedCents: groceries.spentCents - 10000,
+  }]);
+
+  assert.equal(updated.categories.find((category) => category.id === "groceries")!.name, "Food and groceries");
+  assert.equal(updated.categories.find((category) => category.id === "groceries")!.defaultAllocationCents, 900000);
+  assert.equal(updated.allocations.find((item) => item.categoryId === "groceries")!.plannedCents, groceries.spentCents - 10000);
+  assert.equal(updated.allocations.find((item) => item.categoryId === "groceries")!.spentCents, groceries.spentCents);
+  assert.deepEqual(updated.accounts.map((account) => account.balanceCents), accountBalances);
+  assert.deepEqual(updated.transactions, transactions);
+  assert.equal(updated.revision, initial.revision + 1);
+});
+
+test("active budget edits enforce names and available funds", () => {
+  const initial = createDemoState();
+  assert.throws(() => updateActiveCycleBudget(initial, [{ categoryId: "groceries", name: "", plannedCents: 100 }]), /cannot be empty/);
+  assert.throws(() => updateActiveCycleBudget(initial, [{ categoryId: "groceries", name: "Transportation", plannedCents: 100 }]), /must be unique/);
+  assert.throws(() => updateActiveCycleBudget(initial, [{ categoryId: "groceries", name: "Groceries", plannedCents: -1 }]), /cannot be negative/);
+  assert.throws(() => updateActiveCycleBudget(initial, [{ categoryId: "groceries", name: "Groceries", plannedCents: 3400001 }]), /exceed available funds/);
+});
+
+test("new cycles require valid funding, accounts, and chronological dates", () => {
+  const initial = createDemoState();
+  const base = {
+    startDate: "2026-08-09",
+    receivedAmountCents: 100000,
+    receivingAccountId: "gcash",
+    allocatedLeftoverCents: 0,
+  };
+  assert.throws(() => startNewCycle(initial, { ...base, receivedAmountCents: 0 }, {}), /greater than zero/);
+  assert.throws(() => startNewCycle(initial, { ...base, receivingAccountId: "missing" }, {}), /active receiving account/);
+  assert.throws(() => startNewCycle(initial, { ...base, startDate: "2026-07-09" }, {}), /start after the current cycle/);
+  assert.throws(() => startNewCycle(initial, { ...base, startDate: "2026-02-30" }, {}), /valid cycle start date/);
+  assert.throws(() => startNewCycle(initial, { ...base, allocatedLeftoverCents: -1 }, {}), /cannot be negative/);
+  assert.throws(() => startNewCycle(initial, base, { missing: 100 }), /Category not found/);
 });

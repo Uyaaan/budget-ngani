@@ -3,6 +3,7 @@ import type {
   BudgetCycle,
   BudgetState,
   BudgetTransaction,
+  CategoryBudgetUpdate,
   ExpenseInput,
 } from "./types";
 
@@ -47,6 +48,53 @@ export function cycleTotals(state: BudgetState, cycleId: string) {
   const plannedCents = allocations.reduce((sum, item) => sum + item.plannedCents, 0);
   const spentCents = allocations.reduce((sum, item) => sum + item.spentCents, 0);
   return { plannedCents, spentCents, remainingCents: plannedCents - spentCents };
+}
+
+export function updateActiveCycleBudget(current: BudgetState, updates: CategoryBudgetUpdate[]) {
+  const cycle = activeCycle(current);
+  if (!cycle) throw new Error("Start a budget cycle before editing its budget.");
+
+  const updateByCategory = new Map(updates.map((update) => [update.categoryId, {
+    ...update,
+    name: update.name.trim(),
+  }]));
+  for (const update of updateByCategory.values()) {
+    if (!update.name) throw new Error("Category names cannot be empty.");
+    if (!Number.isInteger(update.plannedCents) || update.plannedCents < 0) {
+      throw new Error("Category budgets cannot be negative.");
+    }
+    if (!current.categories.some((category) => category.id === update.categoryId && category.active)) {
+      throw new Error("Category not found.");
+    }
+    if (!allocationFor(current, cycle.id, update.categoryId)) {
+      throw new Error("That category is not funded in the active cycle.");
+    }
+  }
+
+  const nextNames = current.categories
+    .filter((category) => category.active)
+    .map((category) => (updateByCategory.get(category.id)?.name ?? category.name).trim().toLowerCase());
+  if (new Set(nextNames).size !== nextNames.length) {
+    throw new Error("Category names must be unique.");
+  }
+
+  const plannedCents = current.allocations
+    .filter((allocation) => allocation.cycleId === cycle.id)
+    .reduce((sum, allocation) => sum + (updateByCategory.get(allocation.categoryId)?.plannedCents ?? allocation.plannedCents), 0);
+  const availableCents = cycle.receivedAmountCents + cycle.allocatedLeftoverCents;
+  if (plannedCents > availableCents) throw new Error("Category budgets exceed available funds.");
+
+  const state = structuredClone(current);
+  state.categories = state.categories.map((category) => {
+    const update = updateByCategory.get(category.id);
+    return update ? { ...category, name: update.name } : category;
+  });
+  state.allocations = state.allocations.map((allocation) => {
+    const update = allocation.cycleId === cycle.id ? updateByCategory.get(allocation.categoryId) : undefined;
+    return update ? { ...allocation, plannedCents: update.plannedCents } : allocation;
+  });
+  state.revision += 1;
+  return state;
 }
 
 function updateAccount(state: BudgetState, accountId: string, deltaCents: number) {
@@ -202,12 +250,35 @@ export function startNewCycle(
   cycle: Omit<BudgetCycle, "id" | "status" | "endDate">,
   plannedByCategory: Record<string, number>,
 ) {
+  const parsedStart = new Date(`${cycle.startDate}T00:00:00Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cycle.startDate)
+    || Number.isNaN(parsedStart.getTime())
+    || parsedStart.toISOString().slice(0, 10) !== cycle.startDate) {
+    throw new Error("Enter a valid cycle start date.");
+  }
+  if (!Number.isInteger(cycle.receivedAmountCents) || cycle.receivedAmountCents <= 0) {
+    throw new Error("Money received must be greater than zero.");
+  }
+  if (!Number.isInteger(cycle.allocatedLeftoverCents) || cycle.allocatedLeftoverCents < 0) {
+    throw new Error("Carry-over money cannot be negative.");
+  }
+  const receivingAccount = current.accounts.find((account) => account.id === cycle.receivingAccountId && account.active);
+  if (!receivingAccount) throw new Error("Choose an active receiving account.");
+  if (Object.values(plannedByCategory).some((amount) => !Number.isInteger(amount) || amount < 0)) {
+    throw new Error("Category allocations cannot be negative.");
+  }
+  if (Object.keys(plannedByCategory).some((categoryId) => !current.categories.some((category) => category.id === categoryId && category.active))) {
+    throw new Error("Category not found.");
+  }
   const totalPlanned = Object.values(plannedByCategory).reduce((sum, amount) => sum + amount, 0);
   const available = cycle.receivedAmountCents + cycle.allocatedLeftoverCents;
   if (totalPlanned > available) throw new Error("Category allocations exceed available funds.");
   const state = structuredClone(current);
   const previous = activeCycle(state);
   if (previous) {
+    if (cycle.startDate <= previous.startDate) {
+      throw new Error("The new cycle must start after the current cycle.");
+    }
     const previousEnd = new Date(`${cycle.startDate}T00:00:00`);
     previousEnd.setDate(previousEnd.getDate() - 1);
     state.cycles = state.cycles.map((item) => item.id === previous.id

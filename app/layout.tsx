@@ -10,8 +10,9 @@ export const metadata: Metadata = {
   applicationName: "Budget Ngani",
   manifest: "/manifest.webmanifest",
   appleWebApp: {
-    capable: false,
+    capable: true,
     title: "Budget Ngani",
+    statusBarStyle: "default",
   },
   icons: {
     icon: "/favicon.svg",
@@ -46,6 +47,7 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="en" suppressHydrationWarning>
+      <head><meta name="apple-mobile-web-app-capable" content="yes" /></head>
       <body>{children}</body>
     </html>
   );

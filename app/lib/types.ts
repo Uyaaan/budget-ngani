@@ -73,3 +73,9 @@ export interface ExpenseInput {
   note: string;
   needsReview: boolean;
 }
+
+export interface CategoryBudgetUpdate {
+  categoryId: string;
+  name: string;
+  plannedCents: number;
+}
